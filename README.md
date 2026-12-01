@@ -1,23 +1,14 @@
-# Passador Replay
+# Ghost Panel Demo
 
-Projeto Android para transferir replays entre as instalações Normal e MAX do Free Fire.
+Android Compose prototype with External AP key validation, game-selection screens, a floating panel, and temporary demo JSON creation/deletion.
 
-## Build local
 
-```bash
-./gradlew clean assembleDebug
-```
+## Build with GitHub Actions
+1. Upload this project to a GitHub repository.
+2. Push to `main` or `master`, or open **Actions → Android Build → Run workflow**.
+3. Download the `GhostPanelDemo-debug` artifact.
 
-O APK será gerado em:
-
-```text
-app/build/outputs/apk/debug/app-debug.apk
-```
-
-## Build no GitHub
-
-O workflow em `.github/workflows/build.yml` instala o JDK 17, a plataforma Android 34 e o Build Tools 34.0.0. Execute manualmente em **Actions > Build APK > Run workflow** ou faça push na branch `main`.
-
-## Permissões
-
-O aplicativo solicita notificações no Android 13+ e acesso amplo a arquivos quando necessário. O pareamento de depuração sem fio deve ser feito manualmente pelo usuário nas configurações do Android.
+## Notes
+- The JSON file flow writes demo visual settings and automatically deletes them after 20 seconds. Android 11+ may still restrict direct access to Android/data even when all-files access is granted; use a supported Shizuku-mediated file operation or Android folder picker for that location.
+- Shizuku API/provider integration is configured. Start the Shizuku service in the Shizuku app, return here, and grant this app permission when prompted. ADB/Shizuku authorization is separate from Android all-files access.
+- The game selection is a UI selection; game-specific modification routines are not included.
