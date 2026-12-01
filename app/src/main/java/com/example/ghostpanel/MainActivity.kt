@@ -16,7 +16,19 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
@@ -107,21 +120,21 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         notifPermState = granted || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
-        if (!Settings.canDrawOverlays(this)) {
-            requestOverlayPermission()
-        }
+        continueStartupPermissions()
     }
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
         overlayPermState = Settings.canDrawOverlays(this)
+        requestAllFilesThenShizuku()
     }
 
     private val allFilesPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
         refreshSystemPermissionsState()
+        requestShizukuPermissionIfAvailable()
     }
 
     private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
@@ -155,10 +168,10 @@ class MainActivity : ComponentActivity() {
 
         setContent { MainUi() }
 
-        // Solicita permissão de notificação e sobreposição ao entrar no app
+        // Solicita permissões na inicialização, sem expor botões de permissão na tela.
         if (!startupPromptedOnce) {
             startupPromptedOnce = true
-            requestNotificationAndOverlayOnEntry()
+            window.decorView.post { requestNotificationAndOverlayOnEntry() }
         }
     }
 
@@ -263,9 +276,25 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else if (!Settings.canDrawOverlays(this)) {
-            requestOverlayPermission()
+            return
         }
+        continueStartupPermissions()
+    }
+
+    private fun continueStartupPermissions() {
+        if (!Settings.canDrawOverlays(this)) {
+            requestOverlayPermission()
+            return
+        }
+        requestAllFilesThenShizuku()
+    }
+
+    private fun requestAllFilesThenShizuku() {
+        if (!hasAllFilesAccess()) {
+            requestAllFilesAccess()
+            return
+        }
+        requestShizukuPermissionIfAvailable()
     }
 
     private fun requestOverlayPermission() {
@@ -345,8 +374,13 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var valid by remember { mutableStateOf(false) }
         var chosen by remember { mutableStateOf(false) }
-        var message by remember { mutableStateOf("Permissões de notificação, sobreposição e Shizuku prontas") }
+        var message by remember { mutableStateOf("GhostPanel • painel de configuração") }
         val scope = rememberCoroutineScope()
+        val screen = when {
+            !valid -> 0
+            !chosen -> 1
+            else -> 2
+        }
 
         MaterialTheme(
             colorScheme = darkColorScheme(
@@ -358,16 +392,16 @@ class MainActivity : ComponentActivity() {
             )
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(listOf(Color(0xFF131C17), PanelBg, Color(0xFF090C0B)))
+                modifier = Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF14251C), Color(0xFF0D1511), Color(0xFF080B09))
                     )
-                    .padding(horizontal = 22.dp, vertical = 28.dp)
+                )
             ) {
+                FallingParticleCanvas(Modifier.matchParentSize())
                 Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -377,260 +411,247 @@ class MainActivity : ComponentActivity() {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(BadgeBg)
-                                    .border(1.dp, EmeraldAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Brush.linearGradient(listOf(Color(0xFF24573B), Color(0xFF14291D))))
+                                    .border(1.dp, EmeraldAccent.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("G", color = EmeraldAccent, fontWeight = FontWeight.Black, fontSize = 18.sp)
+                                Text("G", color = Color(0xFF78E6A8), fontWeight = FontWeight.Black, fontSize = 21.sp)
                             }
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(11.dp))
                             Column {
-                                Text("GHOST PANEL", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                                Text("SHIZUKU + OVERLAY SUITE", color = TextDim, fontSize = 10.sp)
+                                Text("GHOST PANEL", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("MOBILE CONTROL CENTER", color = TextDim, fontSize = 9.sp, letterSpacing = 1.2.sp)
                             }
                         }
 
                         Surface(
-                            color = RowBg,
+                            color = Color(0xCC141D18),
                             shape = CircleShape,
-                            border = BorderStroke(1.dp, BorderSoft)
+                            border = BorderStroke(1.dp, EmeraldAccent.copy(alpha = 0.24f))
                         ) {
                             Text(
-                                if (shizukuGrantedState) "SHIZUKU ON" else "v2.1",
-                                color = EmeraldAccent,
-                                fontSize = 10.sp,
+                                "V 1.1",
+                                color = Color(0xFF9FE8BA),
+                                fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                             )
                         }
                     }
 
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = SidebarBg),
-                        border = BorderStroke(1.dp, BorderSoft)
+                    Spacer(Modifier.height(18.dp))
+
+                    AnimatedContent(
+                        targetState = screen,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        transitionSpec = {
+                            (fadeIn(tween(360)) + slideInVertically(
+                                animationSpec = tween(360),
+                                initialOffsetY = { height -> height / 14 }
+                            )) togetherWith
+                                (fadeOut(tween(220)) + slideOutVertically(
+                                    animationSpec = tween(220),
+                                    targetOffsetY = { height -> -height / 18 }
+                                ))
+                        },
+                        contentAlignment = Alignment.Center,
+                        label = "onboarding-screen"
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp)
+                        stage -> Column(
+                            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (!valid) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Login", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text("Digite sua License Key para liberar o painel.", color = TextDim, fontSize = 12.sp)
-                                Spacer(Modifier.height(16.dp))
-                                OutlinedTextField(
-                                    value = key,
-                                    onValueChange = { key = it },
-                                    label = { Text("License Key") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = EmeraldAccent,
-                                        unfocusedBorderColor = BorderSoft,
-                                        focusedLabelColor = EmeraldAccent,
-                                        cursorColor = EmeraldAccent
-                                    ),
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                Button(
-                                    enabled = !busy,
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            message = "Validando..."
-                                            val r = withContext(Dispatchers.IO) { checkKey(key) }
-                                            busy = false
-                                            valid = r.first
-                                            message = r.second
-                                            requestShizukuPermissionIfAvailable()
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent, contentColor = PanelBg)
-                                ) {
-                                    Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(if (busy) "VALIDANDO" else "ENTRAR", fontWeight = FontWeight.Bold)
-                                }
-                            } else if (!chosen) {
-                                Text("Escolha seu jogo", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                Spacer(Modifier.height(4.dp))
-                                Text("Destino automático pela escolha do jogo.", color = TextDim, fontSize = 12.sp)
-                                Spacer(Modifier.height(14.dp))
-                                GameTile("MAX", "FREE FIRE MAX", "com.dts.freefiremax") {
-                                    game = "Free Fire MAX"
-                                    targetPkg = "com.dts.freefiremax"
-                                    chosen = true
-                                    message = "Destino: Android/data/com.dts.freefiremax/files"
-                                    if (!hasAllFilesAccess()) requestAllFilesAccess()
-                                    requestShizukuPermissionIfAvailable()
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                GameTile("FF", "FREE FIRE NORMAL", "com.dts.freefireth") {
-                                    game = "Free Fire"
-                                    targetPkg = "com.dts.freefireth"
-                                    chosen = true
-                                    message = "Destino: Android/data/com.dts.freefireth/files"
-                                    if (!hasAllFilesAccess()) requestAllFilesAccess()
-                                    requestShizukuPermissionIfAvailable()
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(game, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                        Text(targetPkg, color = EmeraldAccent, fontSize = 11.sp)
-                                    }
-                                    Surface(
-                                        color = RowBg,
-                                        shape = RoundedCornerShape(8.dp),
-                                        border = BorderStroke(1.dp, BorderSoft),
-                                        modifier = Modifier.clickable { chosen = false }
-                                    ) {
-                                        Text(
-                                            "Trocar",
-                                            color = TextDim,
-                                            fontSize = 11.sp,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(14.dp))
-
-                                Surface(
-                                    color = RowBg,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, BorderSoft),
+                            when (stage) {
+                                0 -> Surface(
+                                    color = Color(0xF2131B17),
+                                    shape = RoundedCornerShape(24.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF293A30)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.fillMaxWidth().padding(22.dp)) {
+                                        Surface(
+                                            color = BadgeBg,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, EmeraldAccent.copy(alpha = 0.22f))
+                                        ) {
                                             Icon(
-                                                imageVector = if (hasAllFilesAccess()) Icons.Outlined.CheckCircle else Icons.Outlined.FolderOpen,
+                                                Icons.Outlined.Lock,
                                                 contentDescription = null,
-                                                tint = if (hasAllFilesAccess()) EmeraldAccent else Color(0xFFFFB74D),
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(7.dp))
-                                            Text(
-                                                text = if (hasAllFilesAccess()) "Storage Total: Ativo" else "Storage Total: Pendente",
-                                                color = TextMain,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                                tint = EmeraldAccent,
+                                                modifier = Modifier.padding(10.dp).size(20.dp)
                                             )
                                         }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.NotificationsActive,
-                                                contentDescription = null,
-                                                tint = if (notifPermState && overlayPermState) EmeraldAccent else Color(0xFFFFB74D),
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(7.dp))
-                                            Text(
-                                                text = "Notificação: ${if (notifPermState) "OK" else "Pendente"} • Sobreposição: ${if (overlayPermState) "OK" else "Pendente"}",
-                                                color = TextDim,
-                                                fontSize = 10.sp
-                                            )
-                                        }
-                                        Text(
-                                            text = "Shizuku: ${if (shizukuGrantedState) "Autorizado" else if (shizukuBinderReady) "Serviço ativo (solicitar)" else "Aguardando serviço Shizuku"}",
-                                            color = if (shizukuGrantedState) EmeraldAccent else TextDim,
-                                            fontSize = 10.sp
+                                        Spacer(Modifier.height(17.dp))
+                                        Text("Acesso ao painel", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.height(5.dp))
+                                        Text("Entre com sua License Key para continuar.", color = TextDim, fontSize = 13.sp)
+                                        Spacer(Modifier.height(20.dp))
+                                        OutlinedTextField(
+                                            value = key,
+                                            onValueChange = { key = it },
+                                            label = { Text("License Key") },
+                                            leadingIcon = { Icon(Icons.Outlined.Security, contentDescription = null) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = EmeraldAccent,
+                                                unfocusedBorderColor = BorderSoft,
+                                                focusedLabelColor = EmeraldAccent,
+                                                cursorColor = EmeraldAccent,
+                                                focusedTextColor = TextMain,
+                                                unfocusedTextColor = TextMain,
+                                                focusedLeadingIconColor = EmeraldAccent,
+                                                unfocusedLeadingIconColor = TextDim
+                                            ),
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
                                         )
-                                    }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-
-                                if (!hasAllFilesAccess()) {
-                                    OutlinedButton(
-                                        onClick = { requestAllFilesAccess() },
-                                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, EmeraldAccent.copy(alpha = 0.6f))
-                                    ) {
-                                        Text("Permitir Todos os Arquivos", color = EmeraldAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                }
-
-                                if (!shizukuBinderReady) {
-                                    OutlinedButton(
-                                        onClick = { openShizukuApp() },
-                                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, BorderSoft)
-                                    ) {
-                                        Text("Abrir Shizuku", color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    Spacer(Modifier.height(8.dp))
-                                }
-
-                                if (!shizukuGrantedState) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            refreshShizukuPermissionState()
-                                            if (shizukuBinderReady) {
-                                                shizukuRequestInFlight = false
-                                                requestShizukuPermissionIfAvailable()
+                                        Spacer(Modifier.height(16.dp))
+                                        Button(
+                                            enabled = !busy,
+                                            onClick = {
+                                                scope.launch {
+                                                    busy = true
+                                                    message = "Validando licença…"
+                                                    val result = withContext(Dispatchers.IO) { checkKey(key) }
+                                                    busy = false
+                                                    valid = result.first
+                                                    message = result.second
+                                                    if (result.first) requestShizukuPermissionIfAvailable()
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                                            shape = RoundedCornerShape(15.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = EmeraldAccent,
+                                                contentColor = PanelBg,
+                                                disabledContainerColor = EmeraldAccent.copy(alpha = 0.55f)
+                                            )
+                                        ) {
+                                            if (busy) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(19.dp),
+                                                    color = PanelBg,
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(Modifier.width(10.dp))
                                             } else {
-                                                openShizukuApp()
+                                                Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(9.dp))
                                             }
-                                        },
-                                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, BorderSoft)
-                                    ) {
-                                        Text("Solicitar Permissão Shizuku", color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(if (busy) "VALIDANDO" else "CONTINUAR", fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
+                                        }
+                                        Spacer(Modifier.height(14.dp))
+                                        Text("GhostPanel  •  Acesso por licença", color = TextDim, fontSize = 10.sp)
                                     }
-                                    Spacer(Modifier.height(8.dp))
                                 }
 
-                                Button(
-                                    onClick = {
-                                        if (!hasAllFilesAccess()) {
-                                            requestAllFilesAccess()
-                                            message = "Ative a permissão de todos os arquivos"
-                                            return@Button
-                                        }
-                                        if (!Settings.canDrawOverlays(this@MainActivity)) {
-                                            requestOverlayPermission()
-                                            message = "Ative a permissão de sobreposição"
-                                        } else {
-                                            openOverlay()
-                                            message = "Painel lateral aberto"
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent, contentColor = PanelBg)
+                                1 -> Surface(
+                                    color = Color(0xF2131B17),
+                                    shape = RoundedCornerShape(24.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF293A30)),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("ABRIR FLUTUANTE", fontWeight = FontWeight.ExtraBold)
+                                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                                        Text("Escolha sua versão", color = TextMain, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.height(5.dp))
+                                        Text("Selecione o Free Fire instalado neste dispositivo.", color = TextDim, fontSize = 12.sp)
+                                        Spacer(Modifier.height(18.dp))
+                                        GameTile("MAX", "FREE FIRE MAX", "com.dts.freefiremax") {
+                                            game = "Free Fire MAX"
+                                            targetPkg = "com.dts.freefiremax"
+                                            chosen = true
+                                            message = "Free Fire MAX selecionado"
+                                        }
+                                        Spacer(Modifier.height(11.dp))
+                                        GameTile("FF", "FREE FIRE", "com.dts.freefireth") {
+                                            game = "Free Fire"
+                                            targetPkg = "com.dts.freefireth"
+                                            chosen = true
+                                            message = "Free Fire selecionado"
+                                        }
+                                    }
+                                }
+
+                                else -> Surface(
+                                    color = Color(0xF2131B17),
+                                    shape = RoundedCornerShape(24.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF293A30)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.fillMaxWidth().padding(21.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(15.dp))
+                                                    .background(Brush.linearGradient(listOf(Color(0xFF24573B), Color(0xFF14291D)))),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(if (game == "Free Fire MAX") "MAX" else "FF", color = Color(0xFF9AF0B8), fontSize = 12.sp, fontWeight = FontWeight.Black)
+                                            }
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text("Jogo selecionado", color = TextDim, fontSize = 11.sp)
+                                                Text(game, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            IconButton(onClick = { chosen = false }) {
+                                                Icon(Icons.Outlined.Close, contentDescription = "Trocar jogo", tint = TextDim)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(18.dp))
+                                        HorizontalDivider(color = BorderSoft)
+                                        Spacer(Modifier.height(16.dp))
+                                        Text("DESTINO", color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(targetPkg, color = Color(0xFF9AE6B4), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.height(21.dp))
+                                        Button(
+                                            onClick = {
+                                                if (!hasAllFilesAccess()) {
+                                                    requestAllFilesAccess()
+                                                    message = "Conceda acesso ao armazenamento para continuar"
+                                                } else if (!Settings.canDrawOverlays(this@MainActivity)) {
+                                                    requestOverlayPermission()
+                                                    message = "Conceda a permissão de sobreposição para abrir o painel"
+                                                } else {
+                                                    openOverlay()
+                                                    message = "Painel flutuante aberto"
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth().height(54.dp),
+                                            shape = RoundedCornerShape(15.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent, contentColor = PanelBg)
+                                        ) {
+                                            Icon(Icons.Outlined.Layers, contentDescription = null, modifier = Modifier.size(19.dp))
+                                            Spacer(Modifier.width(9.dp))
+                                            Text("ABRIR PAINEL FLUTUANTE", fontWeight = FontWeight.ExtraBold, letterSpacing = 0.3.sp)
+                                        }
+                                        Spacer(Modifier.height(10.dp))
+                                        OutlinedButton(
+                                            onClick = { chosen = false },
+                                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, BorderSoft)
+                                        ) {
+                                            Text("TROCAR JOGO", color = TextDim, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    Text(message, color = TextDim, fontSize = 11.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(EmeraldAccent.copy(alpha = 0.8f)))
+                        Spacer(Modifier.width(7.dp))
+                        Text(message, color = TextDim, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -764,14 +785,15 @@ class MainActivity : ComponentActivity() {
             return
         }
         pendingFeatureNames = pendingFeatureNames + action
+        activeFeatureNames = activeFeatureNames + action
         commandError = ""
         executePrivileged("logcat -c && echo GHOSTPANEL_LOGCAT_OK") { result ->
             pendingFeatureNames = pendingFeatureNames - action
             if (result?.contains("GHOSTPANEL_LOGCAT_OK") == true) {
-                activeFeatureNames = activeFeatureNames + action
                 commandError = ""
                 Toast.makeText(this, "Buffers do Logcat limpos com sucesso", Toast.LENGTH_SHORT).show()
             } else {
+                activeFeatureNames = activeFeatureNames - action
                 commandError = result?.trim()?.takeIf { it.isNotEmpty() } ?: "Shizuku não confirmou a limpeza do Logcat"
                 Toast.makeText(this, "Falha ao limpar o Logcat: $commandError", Toast.LENGTH_LONG).show()
             }
@@ -822,6 +844,7 @@ class MainActivity : ComponentActivity() {
         }
 
         pendingFeatureNames = pendingFeatureNames + action
+        activeFeatureNames = activeFeatureNames + action
         commandError = ""
         val name = featureFileName(action)
         val injectedFile = File(resolveTargetDir(), name)
@@ -831,6 +854,7 @@ class MainActivity : ComponentActivity() {
         clearTemporaryDirectory(stagingDir)
         if (!stagingDir.mkdirs() && !stagingDir.isDirectory) {
             pendingFeatureNames = pendingFeatureNames - action
+            activeFeatureNames = activeFeatureNames - action
             commandError = "Falha ao criar a pasta temporária .teste"
             Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
             return
@@ -897,6 +921,7 @@ class MainActivity : ComponentActivity() {
         } catch (error: Exception) {
             clearTemporaryDirectory(stagingDir)
             pendingFeatureNames = pendingFeatureNames - action
+            activeFeatureNames = activeFeatureNames - action
             commandError = "Falha ao preparar JSON: ${error.message ?: "erro de arquivo"}"
             Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
             return
@@ -906,6 +931,7 @@ class MainActivity : ComponentActivity() {
         if (destinationParent == null) {
             clearTemporaryDirectory(stagingDir)
             pendingFeatureNames = pendingFeatureNames - action
+            activeFeatureNames = activeFeatureNames - action
             commandError = "Destino inválido para o arquivo"
             Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
             return
@@ -915,10 +941,10 @@ class MainActivity : ComponentActivity() {
             clearTemporaryDirectory(stagingDir)
             pendingFeatureNames = pendingFeatureNames - action
             if (result?.contains("GHOSTPANEL_COPY_OK") == true) {
-                activeFeatureNames = activeFeatureNames + action
                 commandError = ""
                 Toast.makeText(this, "$action ativado • arquivo copiado", Toast.LENGTH_SHORT).show()
             } else {
+                activeFeatureNames = activeFeatureNames - action
                 commandError = result?.trim()?.takeIf { it.isNotEmpty() } ?: "Shizuku não confirmou a cópia"
                 Toast.makeText(this, "Cópia Shizuku falhou: $commandError", Toast.LENGTH_LONG).show()
                 Log.e("GhostPanel", "Falha na cópia para $action: $commandError")
@@ -929,30 +955,67 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+private fun FallingParticleCanvas(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "falling-particles")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 9000, easing = LinearEasing)),
+        label = "particle-phase"
+    )
+    Canvas(modifier = modifier) {
+        val radius = 1.35.dp.toPx()
+        val lineWidth = 0.65.dp.toPx()
+        repeat(26) { index ->
+            val xFraction = ((index * 41 + 13) % 100) / 100f
+            val offset = ((index * 29) % 100) / 100f
+            val yFraction = (phase + offset) % 1f
+            val x = size.width * xFraction
+            val y = size.height * yFraction
+            val alpha = 0.035f + (index % 4) * 0.012f
+            drawLine(
+                color = EmeraldAccent.copy(alpha = alpha),
+                start = Offset(x, y - radius * 3.5f),
+                end = Offset(x, y + radius * 3.5f),
+                strokeWidth = lineWidth
+            )
+            drawCircle(
+                color = Color(0xFF8DEAB0).copy(alpha = alpha + 0.035f),
+                radius = radius * (0.7f + (index % 3) * 0.18f),
+                center = Offset(x, y)
+            )
+        }
+    }
+}
+
+@Composable
 private fun GameTile(badge: String, title: String, subtitle: String, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        color = RowBg,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, BorderSoft),
+        color = Color(0xFF17211B),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, Color(0xFF2A3B30)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(BadgeBg),
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF24573B), Color(0xFF14291D))))
+                    .border(1.dp, EmeraldAccent.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(badge, color = EmeraldAccent, fontWeight = FontWeight.Black, fontSize = 12.sp)
+                Text(badge, color = Color(0xFF9AF0B8), fontWeight = FontWeight.Black, fontSize = 12.sp)
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text(subtitle, color = TextDim, fontSize = 11.sp)
+                Text(title, color = TextMain, fontWeight = FontWeight.Bold, fontSize = 13.sp, letterSpacing = 0.3.sp)
+                Spacer(Modifier.height(3.dp))
+                Text(subtitle, color = TextDim, fontSize = 10.sp)
             }
-            Icon(Icons.Outlined.KeyboardArrowRight, contentDescription = null, tint = EmeraldAccent)
+            Spacer(Modifier.width(7.dp))
+            Icon(Icons.Outlined.KeyboardArrowRight, contentDescription = "Selecionar", tint = EmeraldAccent, modifier = Modifier.size(21.dp))
         }
     }
 }
