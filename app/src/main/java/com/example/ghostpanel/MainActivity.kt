@@ -1,7 +1,9 @@
 package com.example.ghostpanel
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.net.Uri
@@ -9,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
@@ -55,9 +58,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.lifecycle.ViewTreeLifecycleOwner
-import androidx.lifecycle.ViewTreeViewModelStoreOwner
-import androidx.savedstate.ViewTreeSavedStateRegistryOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +99,43 @@ class MainActivity : ComponentActivity() {
     private var notifPermState by mutableStateOf(false)
     private var startupPromptedOnce = false
     private var shizukuRequestInFlight = false
+    private var privilegedFileService: IPrivilegedFileService? = null
+    private var userServiceBinding = false
+    private var userServiceBindRequested = false
+    private val pendingUserServiceCallbacks = mutableListOf<(IPrivilegedFileService?) -> Unit>()
+
+    private val userServiceArgs by lazy {
+        Shizuku.UserServiceArgs(
+            ComponentName(packageName, PrivilegedFileService::class.java.name)
+        )
+            .daemon(false)
+            .processNameSuffix("file")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+    }
+
+    private val userServiceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) {
+            userServiceBinding = false
+            privilegedFileService = if (service.pingBinder()) {
+                IPrivilegedFileService.Stub.asInterface(service)
+            } else {
+                null
+            }
+            val callbacks = pendingUserServiceCallbacks.toList()
+            pendingUserServiceCallbacks.clear()
+            callbacks.forEach { callback -> callback(privilegedFileService) }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            privilegedFileService = null
+            userServiceBinding = false
+            userServiceBindRequested = false
+            val callbacks = pendingUserServiceCallbacks.toList()
+            pendingUserServiceCallbacks.clear()
+            callbacks.forEach { callback -> callback(null) }
+        }
+    }
 
     private val shizukuPermissionRequestCode = 1042
 
@@ -171,8 +211,49 @@ class MainActivity : ComponentActivity() {
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
         Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
+        if (userServiceBindRequested) {
+            try {
+                Shizuku.unbindUserService(userServiceArgs, userServiceConnection, true)
+            } catch (_: Throwable) {
+                // Activity teardown should not fail if Shizuku has already disconnected.
+            }
+        }
         closePanel()
         super.onDestroy()
+    }
+
+    private fun withPrivilegedFileService(callback: (IPrivilegedFileService?) -> Unit) {
+        val connectedService = privilegedFileService
+        if (connectedService != null && connectedService.asBinder().pingBinder()) {
+            callback(connectedService)
+            return
+        }
+
+        pendingUserServiceCallbacks += callback
+        if (userServiceBindRequested) return
+
+        userServiceBinding = true
+        userServiceBindRequested = true
+        try {
+            Shizuku.bindUserService(userServiceArgs, userServiceConnection)
+        } catch (_: Throwable) {
+            userServiceBinding = false
+            userServiceBindRequested = false
+            val callbacks = pendingUserServiceCallbacks.toList()
+            pendingUserServiceCallbacks.clear()
+            callbacks.forEach { pending -> pending(null) }
+            return
+        }
+
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (userServiceBinding && privilegedFileService == null) {
+                userServiceBinding = false
+                userServiceBindRequested = false
+                val callbacks = pendingUserServiceCallbacks.toList()
+                pendingUserServiceCallbacks.clear()
+                callbacks.forEach { pending -> pending(null) }
+            }
+        }, 15_000)
     }
 
     private fun refreshSystemPermissionsState() {
@@ -629,9 +710,9 @@ class MainActivity : ComponentActivity() {
         val cv = ComposeView(this)
         // ComposeView em uma janela TYPE_APPLICATION_OVERLAY não herda automaticamente
         // os ViewTree owners da Activity. Sem eles, Compose pode descartar a composição.
-        ViewTreeLifecycleOwner.set(cv, this)
-        ViewTreeViewModelStoreOwner.set(cv, this)
-        ViewTreeSavedStateRegistryOwner.set(cv, this)
+        cv.setViewTreeLifecycleOwner(this)
+        cv.setViewTreeViewModelStoreOwner(this)
+        cv.setViewTreeSavedStateRegistryOwner(this)
         // Mantém a composição enquanto a janela flutuante existir; ela só é descartada
         // quando a Activity que fornece o lifecycle for destruída.
         cv.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -688,13 +769,10 @@ class MainActivity : ComponentActivity() {
 
         val storageRoot = Environment.getExternalStorageDirectory()
         val testeDir = File(storageRoot, ".teste")
-        if (!testeDir.exists()) {
-            testeDir.mkdirs()
-        }
-
         val destDir = resolveTargetDir()
-        if (!destDir.exists()) {
-            destDir.mkdirs()
+        if (!testeDir.exists() && !testeDir.mkdirs() && !testeDir.exists()) {
+            Toast.makeText(this, "Falha ao criar a pasta temporária .teste", Toast.LENGTH_SHORT).show()
+            return
         }
 
         val name = "panel_${action.lowercase().replace(" ", "_")}_${System.currentTimeMillis()}.json"
@@ -729,35 +807,42 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Android 11+ restringe acesso direto a Android/data pelo processo do app.
-        // A cópia é executada pelo processo shell autorizado via Shizuku.
-        fun quoteShell(value: String) = "'" + value.replace("'", "'\\''") + "'"
-        val command = "mkdir -p ${quoteShell(destDir.absolutePath)} && cp -f ${quoteShell(stagingFile.absolutePath)} ${quoteShell(injectedFile.absolutePath)}"
-        Thread {
-            val copied = try {
-                val process = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
-                val exitCode = process.waitFor()
-                exitCode == 0
-            } catch (_: Throwable) {
-                false
+        // Android 11+ restringe acesso direto a Android/data. O UserService autorizado
+        // pelo Shizuku executa a cópia com a identidade shell, sem usar newProcess.
+        withPrivilegedFileService { service ->
+            if (service == null) {
+                stagingFile.delete()
+                Toast.makeText(this, "Não foi possível conectar ao serviço do Shizuku", Toast.LENGTH_LONG).show()
+                return@withPrivilegedFileService
             }
-            Handler(Looper.getMainLooper()).post {
-                if (!copied) {
-                    Toast.makeText(this, "Falha ao copiar via Shizuku. Confira a autorização e o destino", Toast.LENGTH_LONG).show()
-                    return@post
+
+            Thread {
+                val copied = try {
+                    service.copyFile(stagingFile.absolutePath, injectedFile.absolutePath)
+                } catch (_: Throwable) {
+                    false
                 }
-                Toast.makeText(this, "JSON copiado via Shizuku para $targetPkg (20s)", Toast.LENGTH_SHORT).show()
-                Handler(Looper.getMainLooper()).postDelayed({
-                    try {
-                        val cleanup = "rm -f ${quoteShell(injectedFile.absolutePath)} ${quoteShell(stagingFile.absolutePath)}"
-                        Shizuku.newProcess(arrayOf("sh", "-c", cleanup), null, null).waitFor()
-                        if (testeDir.exists()) testeDir.delete()
-                    } catch (_: Throwable) {
-                        // A falha na limpeza não deve encerrar o painel.
+                Handler(Looper.getMainLooper()).post {
+                    if (!copied) {
+                        stagingFile.delete()
+                        Toast.makeText(this, "Falha ao copiar via Shizuku. Confira a autorização e o destino", Toast.LENGTH_LONG).show()
+                        return@post
                     }
-                }, 20_000)
-            }
-        }.start()
+                    Toast.makeText(this, "JSON copiado via Shizuku para $targetPkg (20s)", Toast.LENGTH_SHORT).show()
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        Thread {
+                            try {
+                                service.deleteFile(injectedFile.absolutePath)
+                                stagingFile.delete()
+                                if (testeDir.list()?.isEmpty() == true) testeDir.delete()
+                            } catch (_: Throwable) {
+                                // A falha na limpeza não deve encerrar o painel.
+                            }
+                        }.start()
+                    }, 20_000)
+                }
+            }.start()
+        }
     }
 }
 
