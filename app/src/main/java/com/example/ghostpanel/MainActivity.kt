@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Toast
@@ -25,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -91,7 +93,7 @@ class MainActivity : ComponentActivity() {
     private var overlay: ComposeView? = null
     private var game = "Free Fire"
     private var targetPkg = "com.dts.freefireth"
-    private var invis = false
+    private var invis by mutableStateOf(false)
 
     private var shizukuGrantedState by mutableStateOf(false)
     private var shizukuBinderReady by mutableStateOf(false)
@@ -102,6 +104,10 @@ class MainActivity : ComponentActivity() {
     private var privilegedFileService: IPrivilegedFileService? = null
     private var userServiceBinding = false
     private var userServiceBindRequested = false
+    private var userServiceError by mutableStateOf("")
+    private var activeFeatureNames by mutableStateOf(emptySet<String>())
+    private var pendingFeatureNames by mutableStateOf(emptySet<String>())
+    private val featureFiles = mutableMapOf<String, File>()
     private val pendingUserServiceCallbacks = mutableListOf<(IPrivilegedFileService?) -> Unit>()
 
     private val userServiceArgs by lazy {
@@ -122,6 +128,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 null
             }
+            userServiceBindRequested = privilegedFileService != null
+            userServiceError = if (privilegedFileService == null) "O binder do UserService chegou inválido" else ""
+            if (privilegedFileService == null) Log.e("GhostPanel", userServiceError)
             val callbacks = pendingUserServiceCallbacks.toList()
             pendingUserServiceCallbacks.clear()
             callbacks.forEach { callback -> callback(privilegedFileService) }
@@ -131,9 +140,21 @@ class MainActivity : ComponentActivity() {
             privilegedFileService = null
             userServiceBinding = false
             userServiceBindRequested = false
+            userServiceError = "A conexão com o UserService foi encerrada"
+            Log.e("GhostPanel", userServiceError)
             val callbacks = pendingUserServiceCallbacks.toList()
             pendingUserServiceCallbacks.clear()
             callbacks.forEach { callback -> callback(null) }
+        }
+
+        override fun onBindingDied(name: ComponentName) {
+            onServiceDisconnected(name)
+        }
+
+        override fun onNullBinding(name: ComponentName) {
+            onServiceDisconnected(name)
+            userServiceError = "O Shizuku retornou um serviço vazio"
+            Log.e("GhostPanel", userServiceError)
         }
     }
 
@@ -179,6 +200,13 @@ class MainActivity : ComponentActivity() {
         shizukuBinderReady = false
         shizukuGrantedState = false
         shizukuRequestInFlight = false
+        privilegedFileService = null
+        userServiceBinding = false
+        userServiceBindRequested = false
+        userServiceError = "Binder do Shizuku desconectado"
+        val callbacks = pendingUserServiceCallbacks.toList()
+        pendingUserServiceCallbacks.clear()
+        callbacks.forEach { callback -> callback(null) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -232,13 +260,16 @@ class MainActivity : ComponentActivity() {
         pendingUserServiceCallbacks += callback
         if (userServiceBindRequested) return
 
+        userServiceError = ""
         userServiceBinding = true
         userServiceBindRequested = true
         try {
             Shizuku.bindUserService(userServiceArgs, userServiceConnection)
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
             userServiceBinding = false
             userServiceBindRequested = false
+            userServiceError = "${error.javaClass.simpleName}: ${error.message ?: "falha em bindUserService"}"
+            Log.e("GhostPanel", "Falha ao iniciar UserService Shizuku", error)
             val callbacks = pendingUserServiceCallbacks.toList()
             pendingUserServiceCallbacks.clear()
             callbacks.forEach { pending -> pending(null) }
@@ -249,11 +280,13 @@ class MainActivity : ComponentActivity() {
             if (userServiceBinding && privilegedFileService == null) {
                 userServiceBinding = false
                 userServiceBindRequested = false
+                userServiceError = "Tempo esgotado aguardando o serviço do Shizuku (30s)"
+                Log.e("GhostPanel", userServiceError)
                 val callbacks = pendingUserServiceCallbacks.toList()
                 pendingUserServiceCallbacks.clear()
                 callbacks.forEach { pending -> pending(null) }
             }
-        }, 15_000)
+        }, 30_000)
     }
 
     private fun refreshSystemPermissionsState() {
@@ -688,12 +721,15 @@ class MainActivity : ComponentActivity() {
 
     private fun panelContent(cv: ComposeView) {
         cv.setContent {
-            LateralOverlayPanel(
+            CompactFloatingPanel(
                 gameLabel = game,
                 shizukuActive = shizukuGrantedState,
                 onMin = { minimize() },
                 onClose = { closePanel() },
-                onJson = { createAndInjectJson(it) },
+                activeFeatures = activeFeatureNames,
+                pendingFeatures = pendingFeatureNames,
+                onFeatureToggle = { title, enabled -> setFeatureEnabled(title, enabled) },
+                serviceError = userServiceError,
                 invisible = invis,
                 onInvisible = { invis = it },
                 onDrag = { dx, dy -> moveOverlay(dx, dy) }
@@ -742,14 +778,23 @@ class MainActivity : ComponentActivity() {
         val view = overlay ?: return
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val params = view.layoutParams as? WindowManager.LayoutParams ?: return
-        params.x += dx.toInt()
-        params.y += dy.toInt()
+        val screen = resources.displayMetrics
+        val maxX = (screen.widthPixels - view.width.coerceAtLeast(1)).coerceAtLeast(0)
+        val maxY = (screen.heightPixels - view.height.coerceAtLeast(1)).coerceAtLeast(0)
+        params.x = (params.x + dx.toInt()).coerceIn(0, maxX)
+        params.y = (params.y + dy.toInt()).coerceIn(0, maxY)
         wm.updateViewLayout(view, params)
     }
 
     private fun minimize() {
         val cv = overlay ?: return
-        cv.setContent { MiniBubble(invis, onTap = { openOverlay() }) }
+        cv.setContent {
+            MiniBubble(
+                invisible = invis,
+                onTap = { openOverlay() },
+                onDrag = { dx, dy -> moveOverlay(dx, dy) }
+            )
+        }
     }
 
     private fun closePanel() {
@@ -760,86 +805,88 @@ class MainActivity : ComponentActivity() {
         overlay = null
     }
 
-    private fun createAndInjectJson(action: String) {
-        if (!hasAllFilesAccess()) {
+    private fun setFeatureEnabled(action: String, enabled: Boolean) {
+        if (action in pendingFeatureNames || (action in activeFeatureNames) == enabled) return
+        if (!shizukuBinderReady || !shizukuGrantedState) {
+            Toast.makeText(this, "Conecte e autorize o Shizuku antes de ativar opções", Toast.LENGTH_LONG).show()
+            requestShizukuPermissionIfAvailable()
+            return
+        }
+        if (enabled && !hasAllFilesAccess()) {
             requestAllFilesAccess()
             Toast.makeText(this, "Ative a permissão de todos os arquivos", Toast.LENGTH_SHORT).show()
             return
         }
 
+        pendingFeatureNames = pendingFeatureNames + action
+        val name = "ghostpanel_${action.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}.json"
+        val injectedFile = File(resolveTargetDir(), name)
         val storageRoot = Environment.getExternalStorageDirectory()
-        val testeDir = File(storageRoot, ".teste")
-        val destDir = resolveTargetDir()
-        if (!testeDir.exists() && !testeDir.mkdirs() && !testeDir.exists()) {
-            Toast.makeText(this, "Falha ao criar a pasta temporária .teste", Toast.LENGTH_SHORT).show()
-            return
+        val stagingDir = File(storageRoot, ".teste")
+        val stagingFile = File(stagingDir, name)
+
+        if (enabled) {
+            if (!stagingDir.exists() && !stagingDir.mkdirs() && !stagingDir.exists()) {
+                pendingFeatureNames = pendingFeatureNames - action
+                Toast.makeText(this, "Falha ao criar a pasta temporária .teste", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val jsonContent = JSONObject()
+                .put("title", action)
+                .put("game", game)
+                .put("package", targetPkg)
+                .put("shizuku_granted", shizukuGrantedState)
+                .put("created_at", System.currentTimeMillis())
+                .put("display", JSONObject().put("theme", "ghost-lateral").put("accent", "#25C272").put("animations", true))
+                .toString(2)
+            try {
+                stagingFile.writeText(jsonContent, Charsets.UTF_8)
+            } catch (error: Exception) {
+                pendingFeatureNames = pendingFeatureNames - action
+                Toast.makeText(this, "Falha ao preparar JSON: ${error.message ?: "erro de arquivo"}", Toast.LENGTH_LONG).show()
+                return
+            }
         }
 
-        val name = "panel_${action.lowercase().replace(" ", "_")}_${System.currentTimeMillis()}.json"
-        val jsonContent = JSONObject()
-            .put("title", action)
-            .put("game", game)
-            .put("package", targetPkg)
-            .put("shizuku_granted", shizukuGrantedState)
-            .put("created_at", System.currentTimeMillis())
-            .put(
-                "display",
-                JSONObject()
-                    .put("theme", "ghost-lateral")
-                    .put("accent", "#25C272")
-                    .put("animations", true)
-            )
-            .toString(2)
-
-        val stagingFile = File(testeDir, name)
-        val injectedFile = File(destDir, name)
-
-        if (!shizukuBinderReady || !shizukuGrantedState) {
-            Toast.makeText(this, "Conecte e autorize o Shizuku para acessar Android/data", Toast.LENGTH_LONG).show()
-            requestShizukuPermissionIfAvailable()
-            return
-        }
-
-        try {
-            stagingFile.writeText(jsonContent, Charsets.UTF_8)
-        } catch (_: Exception) {
-            Toast.makeText(this, "Falha ao criar o JSON em .teste", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        // Android 11+ restringe acesso direto a Android/data. O UserService autorizado
-        // pelo Shizuku executa a cópia com a identidade shell, sem usar newProcess.
         withPrivilegedFileService { service ->
             if (service == null) {
+                pendingFeatureNames = pendingFeatureNames - action
                 stagingFile.delete()
-                Toast.makeText(this, "Não foi possível conectar ao serviço do Shizuku", Toast.LENGTH_LONG).show()
+                if (stagingDir.list()?.isEmpty() == true) stagingDir.delete()
+                val reason = userServiceError.ifBlank { "o Shizuku não retornou o serviço" }
+                Toast.makeText(this, "Falha ao conectar ao Shizuku: $reason", Toast.LENGTH_LONG).show()
                 return@withPrivilegedFileService
             }
 
             Thread {
-                val copied = try {
-                    service.copyFile(stagingFile.absolutePath, injectedFile.absolutePath)
-                } catch (_: Throwable) {
-                    false
+                val result = try {
+                    if (enabled) service.copyFile(stagingFile.absolutePath, injectedFile.absolutePath)
+                    else service.deleteFile(injectedFile.absolutePath)
+                } catch (error: Throwable) {
+                    "ERRO (${error.javaClass.simpleName}): ${error.message ?: "falha na chamada remota"}"
                 }
                 Handler(Looper.getMainLooper()).post {
-                    if (!copied) {
-                        stagingFile.delete()
-                        Toast.makeText(this, "Falha ao copiar via Shizuku. Confira a autorização e o destino", Toast.LENGTH_LONG).show()
-                        return@post
+                    pendingFeatureNames = pendingFeatureNames - action
+                    if (result == "OK") {
+                        if (enabled) {
+                            stagingFile.delete()
+                            if (stagingDir.list()?.isEmpty() == true) stagingDir.delete()
+                            featureFiles[action] = injectedFile
+                            activeFeatureNames = activeFeatureNames + action
+                            Toast.makeText(this, "$action ativado • arquivo copiado", Toast.LENGTH_SHORT).show()
+                        } else {
+                            featureFiles.remove(action)
+                            activeFeatureNames = activeFeatureNames - action
+                            Toast.makeText(this, "$action desativado • arquivo removido", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        if (enabled) {
+                            stagingFile.delete()
+                            if (stagingDir.list()?.isEmpty() == true) stagingDir.delete()
+                        }
+                        Toast.makeText(this, "Comando Shizuku falhou: $result", Toast.LENGTH_LONG).show()
+                        Log.e("GhostPanel", "Falha no comando para $action: $result")
                     }
-                    Toast.makeText(this, "JSON copiado via Shizuku para $targetPkg (20s)", Toast.LENGTH_SHORT).show()
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        Thread {
-                            try {
-                                service.deleteFile(injectedFile.absolutePath)
-                                stagingFile.delete()
-                                if (testeDir.list()?.isEmpty() == true) testeDir.delete()
-                            } catch (_: Throwable) {
-                                // A falha na limpeza não deve encerrar o painel.
-                            }
-                        }.start()
-                    }, 20_000)
                 }
             }.start()
         }
@@ -881,6 +928,204 @@ private data class SidebarTab(
     val badge: String?,
     val icon: ImageVector
 )
+
+@Composable
+private fun CompactFloatingPanel(
+    gameLabel: String,
+    shizukuActive: Boolean,
+    onMin: () -> Unit,
+    onClose: () -> Unit,
+    activeFeatures: Set<String>,
+    pendingFeatures: Set<String>,
+    onFeatureToggle: (String, Boolean) -> Unit,
+    serviceError: String,
+    invisible: Boolean,
+    onInvisible: (Boolean) -> Unit,
+    onDrag: (Float, Float) -> Unit
+) {
+    var selectedTab by remember { mutableStateOf("Legit") }
+    var reduceLag by remember { mutableStateOf(false) }
+    var antiLag by remember { mutableStateOf(false) }
+    var logcatCleaner by remember { mutableStateOf(false) }
+    val tabs = listOf("Legit", "Otimização", "Config")
+
+    Column(
+        modifier = Modifier
+            .width(320.dp)
+            .heightIn(min = 320.dp, max = 430.dp)
+            .shadow(18.dp, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .background(Brush.verticalGradient(listOf(Color(0xFF151D19), PanelBg)))
+            .border(1.dp, BorderSoft, RoundedCornerShape(18.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectDragGestures { change, drag ->
+                        change.consume()
+                        onDrag(drag.x, drag.y)
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(BadgeBg)
+                    .border(1.dp, EmeraldAccent.copy(alpha = 0.45f), RoundedCornerShape(11.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("G", color = EmeraldAccent, fontSize = 18.sp, fontWeight = FontWeight.Black)
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("GHOST PANEL", color = TextMain, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text(gameLabel, color = TextDim, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Surface(
+                color = if (shizukuActive) BadgeBg else RowBg,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, if (shizukuActive) EmeraldAccent.copy(alpha = 0.45f) else BorderSoft)
+            ) {
+                Text(
+                    if (shizukuActive) "SHIZUKU ON" else "SHIZUKU OFF",
+                    color = if (shizukuActive) EmeraldAccent else TextDim,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                )
+            }
+            Text(
+                "−",
+                color = TextDim,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { onMin() }.padding(horizontal = 7.dp, vertical = 4.dp)
+            )
+            Text(
+                "×",
+                color = TextDim,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { onClose() }.padding(horizontal = 4.dp, vertical = 4.dp)
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            tabs.forEach { tab ->
+                Surface(
+                    onClick = { selectedTab = tab },
+                    color = if (selectedTab == tab) RowSelectedBg else RowBg,
+                    shape = RoundedCornerShape(9.dp),
+                    border = BorderStroke(1.dp, if (selectedTab == tab) EmeraldAccent.copy(alpha = 0.5f) else BorderSoft)
+                ) {
+                    Text(
+                        tab,
+                        color = if (selectedTab == tab) EmeraldAccent else TextDim,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = BorderSoft)
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            when (selectedTab) {
+                "Legit" -> listOf(
+                    "Auxílio" to "Perfil JSON no destino do jogo",
+                    "Precision" to "Parâmetros de precisão",
+                    "Hs Legit" to "Configuração auxiliar",
+                    "Códigos JSON" to "Pacote JSON padrão"
+                ).forEach { (title, subtitle) ->
+                    LateralSwitchRow(
+                        title = title,
+                        tag = "JSON",
+                        subtitle = if (title in pendingFeatures) "Executando comando…" else subtitle,
+                        checked = title in activeFeatures,
+                        pending = title in pendingFeatures,
+                        onCheckedChange = { onFeatureToggle(title, it) }
+                    )
+                }
+
+                "Otimização" -> {
+                    LateralSwitchRow(
+                        title = "Otimização JSON",
+                        tag = "JSON",
+                        subtitle = if ("Otimização JSON" in pendingFeatures) "Executando comando…" else "Perfil de desempenho no destino",
+                        checked = "Otimização JSON" in activeFeatures,
+                        pending = "Otimização JSON" in pendingFeatures,
+                        onCheckedChange = { onFeatureToggle("Otimização JSON", it) }
+                    )
+                    LateralSwitchRow(
+                        title = "Reduzir lag",
+                        tag = "PERF",
+                        subtitle = "Controle local do painel",
+                        checked = reduceLag,
+                        onCheckedChange = { reduceLag = it }
+                    )
+                    LateralSwitchRow(
+                        title = "Anti Lag VTT",
+                        tag = "SAFE",
+                        subtitle = "Controle local do painel",
+                        checked = antiLag,
+                        onCheckedChange = { antiLag = it }
+                    )
+                }
+
+                else -> {
+                    LateralSwitchRow(
+                        title = "Limpador de Logcat",
+                        tag = "SYS",
+                        subtitle = "Ativar ou desativar limpeza de sessão",
+                        checked = logcatCleaner,
+                        onCheckedChange = { logcatCleaner = it }
+                    )
+                    LateralSwitchRow(
+                        title = "Flutuante invisível",
+                        tag = "UI",
+                        subtitle = "Oculta a bolha sem mover sua posição",
+                        checked = invisible,
+                        onCheckedChange = onInvisible
+                    )
+                    if (serviceError.isNotBlank()) {
+                        Text(
+                            "Shizuku: $serviceError",
+                            color = Color(0xFFFFB74D),
+                            fontSize = 9.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(if (shizukuActive) EmeraldAccent else TextDim))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (shizukuActive) "Toque no switch para ligar/desligar" else "Conecte o Shizuku para aplicar opções",
+                color = TextDim,
+                fontSize = 9.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 @Composable
 private fun LateralOverlayPanel(
@@ -1255,6 +1500,7 @@ private fun LateralSwitchRow(
     tag: String,
     subtitle: String,
     checked: Boolean,
+    pending: Boolean = false,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Surface(
@@ -1300,6 +1546,7 @@ private fun LateralSwitchRow(
             Spacer(Modifier.width(8.dp))
             Switch(
                 checked = checked,
+                enabled = !pending,
                 onCheckedChange = onCheckedChange,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
@@ -1313,19 +1560,29 @@ private fun LateralSwitchRow(
 }
 
 @Composable
-private fun MiniBubble(invisible: Boolean, onTap: () -> Unit) {
+private fun MiniBubble(invisible: Boolean, onTap: () -> Unit, onDrag: (Float, Float) -> Unit) {
+    val visualStyle = if (invisible) {
+        Modifier
+    } else {
+        Modifier
+            .shadow(10.dp, CircleShape)
+            .background(BadgeBg, CircleShape)
+            .border(1.5.dp, EmeraldAccent, CircleShape)
+    }
     Box(
         modifier = Modifier
-            .size(50.dp)
-            .shadow(if (invisible) 0.dp else 10.dp, CircleShape)
+            .size(52.dp)
+            .then(visualStyle)
             .clip(CircleShape)
-            .background(if (invisible) Color.Transparent else BadgeBg)
-            .border(if (invisible) 0.dp else 1.5.dp, EmeraldAccent, CircleShape)
-            .clickable { onTap() },
+            .pointerInput(Unit) {
+                detectDragGestures { change, drag ->
+                    change.consume()
+                    onDrag(drag.x, drag.y)
+                }
+            }
+            .pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
         contentAlignment = Alignment.Center
     ) {
-        if (!invisible) {
-            Text("G", color = EmeraldAccent, fontWeight = FontWeight.Black, fontSize = 18.sp)
-        }
+        if (!invisible) Text("G", color = EmeraldAccent, fontWeight = FontWeight.Black, fontSize = 18.sp)
     }
 }
