@@ -73,7 +73,6 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.TimeUnit
 
 private val PanelBg = Color(0xFF0E1311)
 private val SidebarBg = Color(0xFF121815)
@@ -180,7 +179,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    /** Executes shell commands through Shizuku's delegated process API (same path as the reference project). */
+    /** Executes shell commands via the same Shizuku process path as PassadorReplay. */
     private fun executePrivileged(command: String, callback: (String?) -> Unit) {
         val permissionGranted = try {
             Shizuku.pingBinder() && !Shizuku.isPreV11() &&
@@ -203,24 +202,11 @@ class MainActivity : ComponentActivity() {
                 )
                 method.isAccessible = true
                 val process = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
-                val stdout = StringBuilder()
-                val stderr = StringBuilder()
-                val stdoutReader = Thread {
-                    process.inputStream.bufferedReader().use { stdout.append(it.readText()) }
-                }.apply { start() }
-                val stderrReader = Thread {
-                    process.errorStream.bufferedReader().use { stderr.append(it.readText()) }
-                }.apply { start() }
-                val completed = process.waitFor(30, TimeUnit.SECONDS)
-                if (!completed) {
-                    process.destroyForcibly()
-                    "ERRO: tempo limite aguardando o comando Shizuku"
-                } else {
-                    stdoutReader.join()
-                    stderrReader.join()
-                    val details = (stdout.toString() + stderr.toString()).trim()
-                    if (process.exitValue() == 0) "OK"
-                    else "ERRO (código ${process.exitValue()})${if (details.isNotEmpty()) ": $details" else ""}"
+                val stdout = process.inputStream.bufferedReader().use { it.readText() }
+                val stderr = process.errorStream.bufferedReader().use { it.readText() }
+                buildString {
+                    append(stdout)
+                    if (stderr.isNotBlank()) append(stderr)
                 }
             } catch (error: Throwable) {
                 Log.e("GhostPanel", "Erro ao executar shell via Shizuku", error)
@@ -775,14 +761,14 @@ class MainActivity : ComponentActivity() {
         }
         pendingFeatureNames = pendingFeatureNames + action
         commandError = ""
-        executePrivileged("logcat -c") { result ->
+        executePrivileged("logcat -c && echo GHOSTPANEL_LOGCAT_OK") { result ->
             pendingFeatureNames = pendingFeatureNames - action
-            if (result == "OK") {
+            if (result?.contains("GHOSTPANEL_LOGCAT_OK") == true) {
                 activeFeatureNames = activeFeatureNames + action
                 commandError = ""
                 Toast.makeText(this, "Buffers do Logcat limpos com sucesso", Toast.LENGTH_SHORT).show()
             } else {
-                commandError = result ?: "Permissão Shizuku indisponível"
+                commandError = result?.trim()?.takeIf { it.isNotEmpty() } ?: "Shizuku não confirmou a limpeza do Logcat"
                 Toast.makeText(this, "Falha ao limpar o Logcat: $commandError", Toast.LENGTH_LONG).show()
             }
         }
@@ -854,16 +840,16 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
             return
         }
-        val command = "mkdir -p ${shellQuote(destinationParent)} && cp -f ${shellQuote(stagingFile.absolutePath)} ${shellQuote(injectedFile.absolutePath)} && test -s ${shellQuote(injectedFile.absolutePath)}"
+        val command = "mkdir -p ${shellQuote(destinationParent)} && cp -f ${shellQuote(stagingFile.absolutePath)} ${shellQuote(injectedFile.absolutePath)} && test -s ${shellQuote(injectedFile.absolutePath)} && echo GHOSTPANEL_COPY_OK"
         executePrivileged(command) { result ->
             clearTemporaryDirectory(stagingDir)
             pendingFeatureNames = pendingFeatureNames - action
-            if (result == "OK") {
+            if (result?.contains("GHOSTPANEL_COPY_OK") == true) {
                 activeFeatureNames = activeFeatureNames + action
                 commandError = ""
                 Toast.makeText(this, "$action ativado • arquivo copiado", Toast.LENGTH_SHORT).show()
             } else {
-                commandError = result ?: "Permissão Shizuku indisponível"
+                commandError = result?.trim()?.takeIf { it.isNotEmpty() } ?: "Shizuku não confirmou a cópia"
                 Toast.makeText(this, "Cópia Shizuku falhou: $commandError", Toast.LENGTH_LONG).show()
                 Log.e("GhostPanel", "Falha na cópia para $action: $commandError")
             }
