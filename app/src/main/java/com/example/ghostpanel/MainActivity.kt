@@ -73,6 +73,7 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
 
 private val PanelBg = Color(0xFF0E1311)
 private val SidebarBg = Color(0xFF121815)
@@ -217,6 +218,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
+
+    private fun featureFileName(action: String): String =
+        "ghostpanel_${action.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}.json"
 
     private fun clearTemporaryDirectory(directory: File) {
         try {
@@ -782,10 +786,28 @@ class MainActivity : ComponentActivity() {
         if (action in pendingFeatureNames) return
         if (enabled && action in activeFeatureNames) return
         if (!enabled) {
-            // The copied JSON is intentionally retained in the game directory.
-            clearTemporaryDirectory(File(Environment.getExternalStorageDirectory(), ".teste"))
-            activeFeatureNames = activeFeatureNames - action
-            Toast.makeText(this, "$action desativado • arquivo no destino preservado", Toast.LENGTH_SHORT).show()
+            if (!shizukuBinderReady || !shizukuGrantedState) {
+                Toast.makeText(this, "Conecte e autorize o Shizuku para remover o arquivo", Toast.LENGTH_LONG).show()
+                requestShizukuPermissionIfAvailable()
+                return
+            }
+            pendingFeatureNames = pendingFeatureNames + action
+            commandError = ""
+            val targetFile = File(resolveTargetDir(), featureFileName(action))
+            val path = shellQuote(targetFile.absolutePath)
+            executePrivileged("rm -f $path && test ! -e $path && echo GHOSTPANEL_DELETE_OK") { result ->
+                pendingFeatureNames = pendingFeatureNames - action
+                if (result?.contains("GHOSTPANEL_DELETE_OK") == true) {
+                    activeFeatureNames = activeFeatureNames - action
+                    commandError = ""
+                    clearTemporaryDirectory(File(Environment.getExternalStorageDirectory(), ".teste"))
+                    Toast.makeText(this, "$action desativado • JSON removido", Toast.LENGTH_SHORT).show()
+                } else {
+                    commandError = result?.trim()?.takeIf { it.isNotEmpty() } ?: "Shizuku não confirmou a remoção do JSON"
+                    Toast.makeText(this, "Não foi possível desativar $action: $commandError", Toast.LENGTH_LONG).show()
+                    Log.e("GhostPanel", "Falha removendo JSON de $action: $commandError")
+                }
+            }
             return
         }
         if (!shizukuBinderReady || !shizukuGrantedState) {
@@ -801,7 +823,7 @@ class MainActivity : ComponentActivity() {
 
         pendingFeatureNames = pendingFeatureNames + action
         commandError = ""
-        val name = "ghostpanel_${action.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}.json"
+        val name = featureFileName(action)
         val injectedFile = File(resolveTargetDir(), name)
         val stagingDir = File(Environment.getExternalStorageDirectory(), ".teste")
         val stagingFile = File(stagingDir, name)
@@ -814,13 +836,43 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        val createdAt = System.currentTimeMillis()
+        val featureId = name.removePrefix("ghostpanel_").removeSuffix(".json")
+        val displaySettings = JSONObject()
+            .put("theme", "ghost-lateral")
+            .put("accent", "#25C272")
+            .put("animations", true)
         val jsonContent = JSONObject()
+            .put("schema_version", 1)
+            .put("profile", JSONObject()
+                .put("id", "ghostpanel:$featureId")
+                .put("name", action)
+                .put("type", "feature")
+                .put("enabled", true))
+            .put("target", JSONObject()
+                .put("game_name", game)
+                .put("package_name", targetPkg)
+                .put("directory", "Android/data/$targetPkg/files"))
+            .put("settings", JSONObject()
+                .put("feature", JSONObject()
+                    .put("id", featureId)
+                    .put("enabled", true))
+                .put("display", JSONObject()
+                    .put("theme_id", "ghost-lateral")
+                    .put("accent_color", "#25C272")
+                    .put("animations_enabled", true)))
+            .put("metadata", JSONObject()
+                .put("generator", "GhostPanel")
+                .put("generator_version", BuildConfig.VERSION_NAME)
+                .put("created_at_utc", Instant.ofEpochMilli(createdAt).toString())
+                .put("created_at_epoch_ms", createdAt))
+            // Keep the original fields for compatibility with existing readers.
             .put("title", action)
             .put("game", game)
             .put("package", targetPkg)
             .put("shizuku_granted", shizukuGrantedState)
-            .put("created_at", System.currentTimeMillis())
-            .put("display", JSONObject().put("theme", "ghost-lateral").put("accent", "#25C272").put("animations", true))
+            .put("created_at", createdAt)
+            .put("display", displaySettings)
             .toString(2)
         try {
             stagingFile.writeText(jsonContent, Charsets.UTF_8)
