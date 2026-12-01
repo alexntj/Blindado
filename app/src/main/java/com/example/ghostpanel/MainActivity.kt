@@ -1360,34 +1360,28 @@ private fun LateralOverlayPanel(
                             icon = Icons.Outlined.Bolt
                         ) { onJson("Otimização JSON") }
 
-                        LateralSwitchRow(
+                        LateralActionRow(
                             title = "Reduzir lag",
-                            tag = "PERF",
-                            subtitle = if ("Reduzir lag" in pendingFeatureNames) "Copiando arquivo…" else "Perfil JSON no destino do jogo",
-                            checked = "Reduzir lag" in activeFeatureNames,
-                            pending = "Reduzir lag" in pendingFeatureNames,
-                            onCheckedChange = { setFeatureEnabled("Reduzir lag", it) }
-                        )
+                            tag = "JSON",
+                            subtitle = "Copia o arquivo de perfil para o destino do jogo",
+                            icon = Icons.Outlined.Speed
+                        ) { onJson("Reduzir lag") }
 
-                        LateralSwitchRow(
+                        LateralActionRow(
                             title = "Anti Lag VTT",
-                            tag = "SAFE",
-                            subtitle = if ("Anti Lag VTT" in pendingFeatureNames) "Copiando arquivo…" else "Perfil JSON no destino do jogo",
-                            checked = "Anti Lag VTT" in activeFeatureNames,
-                            pending = "Anti Lag VTT" in pendingFeatureNames,
-                            onCheckedChange = { setFeatureEnabled("Anti Lag VTT", it) }
-                        )
+                            tag = "JSON",
+                            subtitle = "Copia o arquivo de perfil para o destino do jogo",
+                            icon = Icons.Outlined.Shield
+                        ) { onJson("Anti Lag VTT") }
                     }
 
                     else -> {
-                        LateralSwitchRow(
+                        LateralActionRow(
                             title = "Limpador de Logcat",
                             tag = "SYS",
-                            subtitle = if ("Limpador de Logcat" in pendingFeatureNames) "Limpando buffers…" else "Limpa os buffers do Logcat ao ativar",
-                            checked = "Limpador de Logcat" in activeFeatureNames,
-                            pending = "Limpador de Logcat" in pendingFeatureNames,
-                            onCheckedChange = { setFeatureEnabled("Limpador de Logcat", it) }
-                        )
+                            subtitle = "Limpa os buffers do Logcat quando acionado",
+                            icon = Icons.Outlined.Bolt
+                        ) { onJson("Limpador de Logcat") }
 
                         LateralSwitchRow(
                             title = "Flutuante invisível",
