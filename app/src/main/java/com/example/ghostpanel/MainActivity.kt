@@ -1,18 +1,13 @@
 package com.example.ghostpanel
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -78,6 +73,7 @@ import rikka.shizuku.Shizuku
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 private val PanelBg = Color(0xFF0E1311)
 private val SidebarBg = Color(0xFF121815)
@@ -101,62 +97,9 @@ class MainActivity : ComponentActivity() {
     private var notifPermState by mutableStateOf(false)
     private var startupPromptedOnce = false
     private var shizukuRequestInFlight = false
-    private var privilegedFileService: IPrivilegedFileService? = null
-    private var userServiceBinding = false
-    private var userServiceBindRequested = false
-    private var userServiceError by mutableStateOf("")
+    private var commandError by mutableStateOf("")
     private var activeFeatureNames by mutableStateOf(emptySet<String>())
     private var pendingFeatureNames by mutableStateOf(emptySet<String>())
-    private val featureFiles = mutableMapOf<String, File>()
-    private val pendingUserServiceCallbacks = mutableListOf<(IPrivilegedFileService?) -> Unit>()
-
-    private val userServiceArgs by lazy {
-        Shizuku.UserServiceArgs(
-            ComponentName(packageName, PrivilegedFileService::class.java.name)
-        )
-            .daemon(false)
-            .processNameSuffix("file")
-            .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE)
-    }
-
-    private val userServiceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, service: IBinder) {
-            userServiceBinding = false
-            privilegedFileService = if (service.pingBinder()) {
-                IPrivilegedFileService.Stub.asInterface(service)
-            } else {
-                null
-            }
-            userServiceBindRequested = privilegedFileService != null
-            userServiceError = if (privilegedFileService == null) "O binder do UserService chegou inválido" else ""
-            if (privilegedFileService == null) Log.e("GhostPanel", userServiceError)
-            val callbacks = pendingUserServiceCallbacks.toList()
-            pendingUserServiceCallbacks.clear()
-            callbacks.forEach { callback -> callback(privilegedFileService) }
-        }
-
-        override fun onServiceDisconnected(name: ComponentName) {
-            privilegedFileService = null
-            userServiceBinding = false
-            userServiceBindRequested = false
-            userServiceError = "A conexão com o UserService foi encerrada"
-            Log.e("GhostPanel", userServiceError)
-            val callbacks = pendingUserServiceCallbacks.toList()
-            pendingUserServiceCallbacks.clear()
-            callbacks.forEach { callback -> callback(null) }
-        }
-
-        override fun onBindingDied(name: ComponentName) {
-            onServiceDisconnected(name)
-        }
-
-        override fun onNullBinding(name: ComponentName) {
-            onServiceDisconnected(name)
-            userServiceError = "O Shizuku retornou um serviço vazio"
-            Log.e("GhostPanel", userServiceError)
-        }
-    }
 
     private val shizukuPermissionRequestCode = 1042
 
@@ -200,13 +143,7 @@ class MainActivity : ComponentActivity() {
         shizukuBinderReady = false
         shizukuGrantedState = false
         shizukuRequestInFlight = false
-        privilegedFileService = null
-        userServiceBinding = false
-        userServiceBindRequested = false
-        userServiceError = "Binder do Shizuku desconectado"
-        val callbacks = pendingUserServiceCallbacks.toList()
-        pendingUserServiceCallbacks.clear()
-        callbacks.forEach { callback -> callback(null) }
+        commandError = "Binder do Shizuku desconectado"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -239,54 +176,71 @@ class MainActivity : ComponentActivity() {
         Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         Shizuku.removeBinderReceivedListener(shizukuBinderReceivedListener)
         Shizuku.removeBinderDeadListener(shizukuBinderDeadListener)
-        if (userServiceBindRequested) {
-            try {
-                Shizuku.unbindUserService(userServiceArgs, userServiceConnection, true)
-            } catch (_: Throwable) {
-                // Activity teardown should not fail if Shizuku has already disconnected.
-            }
-        }
         closePanel()
         super.onDestroy()
     }
 
-    private fun withPrivilegedFileService(callback: (IPrivilegedFileService?) -> Unit) {
-        val connectedService = privilegedFileService
-        if (connectedService != null && connectedService.asBinder().pingBinder()) {
-            callback(connectedService)
+    /** Executes shell commands through Shizuku's delegated process API (same path as the reference project). */
+    private fun executePrivileged(command: String, callback: (String?) -> Unit) {
+        val permissionGranted = try {
+            Shizuku.pingBinder() && !Shizuku.isPreV11() &&
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+        if (!permissionGranted) {
+            runOnUiThread { callback(null) }
             return
         }
 
-        pendingUserServiceCallbacks += callback
-        if (userServiceBindRequested) return
-
-        userServiceError = ""
-        userServiceBinding = true
-        userServiceBindRequested = true
-        try {
-            Shizuku.bindUserService(userServiceArgs, userServiceConnection)
-        } catch (error: Throwable) {
-            userServiceBinding = false
-            userServiceBindRequested = false
-            userServiceError = "${error.javaClass.simpleName}: ${error.message ?: "falha em bindUserService"}"
-            Log.e("GhostPanel", "Falha ao iniciar UserService Shizuku", error)
-            val callbacks = pendingUserServiceCallbacks.toList()
-            pendingUserServiceCallbacks.clear()
-            callbacks.forEach { pending -> pending(null) }
-            return
-        }
-
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (userServiceBinding && privilegedFileService == null) {
-                userServiceBinding = false
-                userServiceBindRequested = false
-                userServiceError = "Tempo esgotado aguardando o serviço do Shizuku (30s)"
-                Log.e("GhostPanel", userServiceError)
-                val callbacks = pendingUserServiceCallbacks.toList()
-                pendingUserServiceCallbacks.clear()
-                callbacks.forEach { pending -> pending(null) }
+        Thread {
+            val result = try {
+                val method = Shizuku::class.java.getDeclaredMethod(
+                    "newProcess",
+                    Array<String>::class.java,
+                    Array<String>::class.java,
+                    String::class.java
+                )
+                method.isAccessible = true
+                val process = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
+                val stdout = StringBuilder()
+                val stderr = StringBuilder()
+                val stdoutReader = Thread {
+                    process.inputStream.bufferedReader().use { stdout.append(it.readText()) }
+                }.apply { start() }
+                val stderrReader = Thread {
+                    process.errorStream.bufferedReader().use { stderr.append(it.readText()) }
+                }.apply { start() }
+                val completed = process.waitFor(30, TimeUnit.SECONDS)
+                if (!completed) {
+                    process.destroyForcibly()
+                    "ERRO: tempo limite aguardando o comando Shizuku"
+                } else {
+                    stdoutReader.join()
+                    stderrReader.join()
+                    val details = (stdout.toString() + stderr.toString()).trim()
+                    if (process.exitValue() == 0) "OK"
+                    else "ERRO (código ${process.exitValue()})${if (details.isNotEmpty()) ": $details" else ""}"
+                }
+            } catch (error: Throwable) {
+                Log.e("GhostPanel", "Erro ao executar shell via Shizuku", error)
+                "ERRO (${error.javaClass.simpleName}): ${error.message ?: "falha ao executar shell via Shizuku"}"
             }
-        }, 30_000)
+            runOnUiThread { callback(result) }
+        }.start()
+    }
+
+    private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
+
+    private fun clearTemporaryDirectory(directory: File) {
+        try {
+            val expected = File(Environment.getExternalStorageDirectory(), ".teste").canonicalFile
+            if (directory.canonicalFile == expected && directory.exists()) {
+                if (!directory.deleteRecursively()) Log.w("GhostPanel", "Não foi possível limpar a pasta .teste")
+            }
+        } catch (error: Exception) {
+            Log.w("GhostPanel", "Falha limpando somente .teste", error)
+        }
     }
 
     private fun refreshSystemPermissionsState() {
@@ -729,7 +683,7 @@ class MainActivity : ComponentActivity() {
                 activeFeatures = activeFeatureNames,
                 pendingFeatures = pendingFeatureNames,
                 onFeatureToggle = { title, enabled -> setFeatureEnabled(title, enabled) },
-                serviceError = userServiceError,
+                serviceError = commandError,
                 invisible = invis,
                 onInvisible = { invis = it },
                 onDrag = { dx, dy -> moveOverlay(dx, dy) }
@@ -805,92 +759,117 @@ class MainActivity : ComponentActivity() {
         overlay = null
     }
 
+    private fun setLogcatCleanerEnabled(enabled: Boolean) {
+        val action = "Limpador de Logcat"
+        if (action in pendingFeatureNames) return
+        if (enabled && action in activeFeatureNames) return
+        if (!enabled) {
+            activeFeatureNames = activeFeatureNames - action
+            Toast.makeText(this, "Limpador de Logcat desativado", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!shizukuBinderReady || !shizukuGrantedState) {
+            Toast.makeText(this, "Conecte e autorize o Shizuku antes de limpar o Logcat", Toast.LENGTH_LONG).show()
+            requestShizukuPermissionIfAvailable()
+            return
+        }
+        pendingFeatureNames = pendingFeatureNames + action
+        commandError = ""
+        executePrivileged("logcat -c") { result ->
+            pendingFeatureNames = pendingFeatureNames - action
+            if (result == "OK") {
+                activeFeatureNames = activeFeatureNames + action
+                commandError = ""
+                Toast.makeText(this, "Buffers do Logcat limpos com sucesso", Toast.LENGTH_SHORT).show()
+            } else {
+                commandError = result ?: "Permissão Shizuku indisponível"
+                Toast.makeText(this, "Falha ao limpar o Logcat: $commandError", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun setFeatureEnabled(action: String, enabled: Boolean) {
-        if (action in pendingFeatureNames || (action in activeFeatureNames) == enabled) return
+        if (action == "Limpador de Logcat") {
+            setLogcatCleanerEnabled(enabled)
+            return
+        }
+        if (action in pendingFeatureNames) return
+        if (enabled && action in activeFeatureNames) return
+        if (!enabled) {
+            // The copied JSON is intentionally retained in the game directory.
+            clearTemporaryDirectory(File(Environment.getExternalStorageDirectory(), ".teste"))
+            activeFeatureNames = activeFeatureNames - action
+            Toast.makeText(this, "$action desativado • arquivo no destino preservado", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (!shizukuBinderReady || !shizukuGrantedState) {
             Toast.makeText(this, "Conecte e autorize o Shizuku antes de ativar opções", Toast.LENGTH_LONG).show()
             requestShizukuPermissionIfAvailable()
             return
         }
-        if (enabled && !hasAllFilesAccess()) {
+        if (!hasAllFilesAccess()) {
             requestAllFilesAccess()
             Toast.makeText(this, "Ative a permissão de todos os arquivos", Toast.LENGTH_SHORT).show()
             return
         }
 
         pendingFeatureNames = pendingFeatureNames + action
+        commandError = ""
         val name = "ghostpanel_${action.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}.json"
         val injectedFile = File(resolveTargetDir(), name)
-        val storageRoot = Environment.getExternalStorageDirectory()
-        val stagingDir = File(storageRoot, ".teste")
+        val stagingDir = File(Environment.getExternalStorageDirectory(), ".teste")
         val stagingFile = File(stagingDir, name)
 
-        if (enabled) {
-            if (!stagingDir.exists() && !stagingDir.mkdirs() && !stagingDir.exists()) {
-                pendingFeatureNames = pendingFeatureNames - action
-                Toast.makeText(this, "Falha ao criar a pasta temporária .teste", Toast.LENGTH_SHORT).show()
-                return
-            }
-            val jsonContent = JSONObject()
-                .put("title", action)
-                .put("game", game)
-                .put("package", targetPkg)
-                .put("shizuku_granted", shizukuGrantedState)
-                .put("created_at", System.currentTimeMillis())
-                .put("display", JSONObject().put("theme", "ghost-lateral").put("accent", "#25C272").put("animations", true))
-                .toString(2)
-            try {
-                stagingFile.writeText(jsonContent, Charsets.UTF_8)
-            } catch (error: Exception) {
-                pendingFeatureNames = pendingFeatureNames - action
-                Toast.makeText(this, "Falha ao preparar JSON: ${error.message ?: "erro de arquivo"}", Toast.LENGTH_LONG).show()
-                return
-            }
+        clearTemporaryDirectory(stagingDir)
+        if (!stagingDir.mkdirs() && !stagingDir.isDirectory) {
+            pendingFeatureNames = pendingFeatureNames - action
+            commandError = "Falha ao criar a pasta temporária .teste"
+            Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
+            return
         }
 
-        withPrivilegedFileService { service ->
-            if (service == null) {
-                pendingFeatureNames = pendingFeatureNames - action
-                stagingFile.delete()
-                if (stagingDir.list()?.isEmpty() == true) stagingDir.delete()
-                val reason = userServiceError.ifBlank { "o Shizuku não retornou o serviço" }
-                Toast.makeText(this, "Falha ao conectar ao Shizuku: $reason", Toast.LENGTH_LONG).show()
-                return@withPrivilegedFileService
-            }
+        val jsonContent = JSONObject()
+            .put("title", action)
+            .put("game", game)
+            .put("package", targetPkg)
+            .put("shizuku_granted", shizukuGrantedState)
+            .put("created_at", System.currentTimeMillis())
+            .put("display", JSONObject().put("theme", "ghost-lateral").put("accent", "#25C272").put("animations", true))
+            .toString(2)
+        try {
+            stagingFile.writeText(jsonContent, Charsets.UTF_8)
+        } catch (error: Exception) {
+            clearTemporaryDirectory(stagingDir)
+            pendingFeatureNames = pendingFeatureNames - action
+            commandError = "Falha ao preparar JSON: ${error.message ?: "erro de arquivo"}"
+            Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
+            return
+        }
 
-            Thread {
-                val result = try {
-                    if (enabled) service.copyFile(stagingFile.absolutePath, injectedFile.absolutePath)
-                    else service.deleteFile(injectedFile.absolutePath)
-                } catch (error: Throwable) {
-                    "ERRO (${error.javaClass.simpleName}): ${error.message ?: "falha na chamada remota"}"
-                }
-                Handler(Looper.getMainLooper()).post {
-                    pendingFeatureNames = pendingFeatureNames - action
-                    if (result == "OK") {
-                        if (enabled) {
-                            stagingFile.delete()
-                            if (stagingDir.list()?.isEmpty() == true) stagingDir.delete()
-                            featureFiles[action] = injectedFile
-                            activeFeatureNames = activeFeatureNames + action
-                            Toast.makeText(this, "$action ativado • arquivo copiado", Toast.LENGTH_SHORT).show()
-                        } else {
-                            featureFiles.remove(action)
-                            activeFeatureNames = activeFeatureNames - action
-                            Toast.makeText(this, "$action desativado • arquivo removido", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        if (enabled) {
-                            stagingFile.delete()
-                            if (stagingDir.list()?.isEmpty() == true) stagingDir.delete()
-                        }
-                        Toast.makeText(this, "Comando Shizuku falhou: $result", Toast.LENGTH_LONG).show()
-                        Log.e("GhostPanel", "Falha no comando para $action: $result")
-                    }
-                }
-            }.start()
+        val destinationParent = injectedFile.parentFile?.absolutePath
+        if (destinationParent == null) {
+            clearTemporaryDirectory(stagingDir)
+            pendingFeatureNames = pendingFeatureNames - action
+            commandError = "Destino inválido para o arquivo"
+            Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
+            return
+        }
+        val command = "mkdir -p ${shellQuote(destinationParent)} && cp -f ${shellQuote(stagingFile.absolutePath)} ${shellQuote(injectedFile.absolutePath)} && test -s ${shellQuote(injectedFile.absolutePath)}"
+        executePrivileged(command) { result ->
+            clearTemporaryDirectory(stagingDir)
+            pendingFeatureNames = pendingFeatureNames - action
+            if (result == "OK") {
+                activeFeatureNames = activeFeatureNames + action
+                commandError = ""
+                Toast.makeText(this, "$action ativado • arquivo copiado", Toast.LENGTH_SHORT).show()
+            } else {
+                commandError = result ?: "Permissão Shizuku indisponível"
+                Toast.makeText(this, "Cópia Shizuku falhou: $commandError", Toast.LENGTH_LONG).show()
+                Log.e("GhostPanel", "Falha na cópia para $action: $commandError")
+            }
         }
     }
+
 }
 
 @Composable
@@ -944,9 +923,6 @@ private fun CompactFloatingPanel(
     onDrag: (Float, Float) -> Unit
 ) {
     var selectedTab by remember { mutableStateOf("Legit") }
-    var reduceLag by remember { mutableStateOf(false) }
-    var antiLag by remember { mutableStateOf(false) }
-    var logcatCleaner by remember { mutableStateOf(false) }
     val tabs = listOf("Legit", "Otimização", "Config")
 
     Column(
@@ -1072,16 +1048,18 @@ private fun CompactFloatingPanel(
                     LateralSwitchRow(
                         title = "Reduzir lag",
                         tag = "PERF",
-                        subtitle = "Controle local do painel",
-                        checked = reduceLag,
-                        onCheckedChange = { reduceLag = it }
+                        subtitle = if ("Reduzir lag" in pendingFeatures) "Copiando arquivo…" else "Perfil JSON no destino do jogo",
+                        checked = "Reduzir lag" in activeFeatures,
+                        pending = "Reduzir lag" in pendingFeatures,
+                        onCheckedChange = { onFeatureToggle("Reduzir lag", it) }
                     )
                     LateralSwitchRow(
                         title = "Anti Lag VTT",
                         tag = "SAFE",
-                        subtitle = "Controle local do painel",
-                        checked = antiLag,
-                        onCheckedChange = { antiLag = it }
+                        subtitle = if ("Anti Lag VTT" in pendingFeatures) "Copiando arquivo…" else "Perfil JSON no destino do jogo",
+                        checked = "Anti Lag VTT" in activeFeatures,
+                        pending = "Anti Lag VTT" in pendingFeatures,
+                        onCheckedChange = { onFeatureToggle("Anti Lag VTT", it) }
                     )
                 }
 
@@ -1089,9 +1067,10 @@ private fun CompactFloatingPanel(
                     LateralSwitchRow(
                         title = "Limpador de Logcat",
                         tag = "SYS",
-                        subtitle = "Ativar ou desativar limpeza de sessão",
-                        checked = logcatCleaner,
-                        onCheckedChange = { logcatCleaner = it }
+                        subtitle = if ("Limpador de Logcat" in pendingFeatures) "Limpando buffers…" else "Limpa os buffers do Logcat ao ativar",
+                        checked = "Limpador de Logcat" in activeFeatures,
+                        pending = "Limpador de Logcat" in pendingFeatures,
+                        onCheckedChange = { onFeatureToggle("Limpador de Logcat", it) }
                     )
                     LateralSwitchRow(
                         title = "Flutuante invisível",
@@ -1140,9 +1119,6 @@ private fun LateralOverlayPanel(
 ) {
     var selectedTab by remember { mutableStateOf("Legit") }
     var hiddenState by remember { mutableStateOf(invisible) }
-    var lag by remember { mutableStateOf(false) }
-    var vtt by remember { mutableStateOf(false) }
-    var cleaner by remember { mutableStateOf(false) }
 
     val tabs = listOf(
         SidebarTab("Legit", "Legit", "4", Icons.Outlined.Home),
@@ -1387,17 +1363,19 @@ private fun LateralOverlayPanel(
                         LateralSwitchRow(
                             title = "Reduzir lag",
                             tag = "PERF",
-                            subtitle = "Ajuste visual de desempenho para partidas",
-                            checked = lag,
-                            onCheckedChange = { lag = it }
+                            subtitle = if ("Reduzir lag" in pendingFeatureNames) "Copiando arquivo…" else "Perfil JSON no destino do jogo",
+                            checked = "Reduzir lag" in activeFeatureNames,
+                            pending = "Reduzir lag" in pendingFeatureNames,
+                            onCheckedChange = { setFeatureEnabled("Reduzir lag", it) }
                         )
 
                         LateralSwitchRow(
                             title = "Anti Lag VTT",
                             tag = "SAFE",
-                            subtitle = "Estabilização de resposta do painel",
-                            checked = vtt,
-                            onCheckedChange = { vtt = it }
+                            subtitle = if ("Anti Lag VTT" in pendingFeatureNames) "Copiando arquivo…" else "Perfil JSON no destino do jogo",
+                            checked = "Anti Lag VTT" in activeFeatureNames,
+                            pending = "Anti Lag VTT" in pendingFeatureNames,
+                            onCheckedChange = { setFeatureEnabled("Anti Lag VTT", it) }
                         )
                     }
 
@@ -1405,9 +1383,10 @@ private fun LateralOverlayPanel(
                         LateralSwitchRow(
                             title = "Limpador de Logcat",
                             tag = "SYS",
-                            subtitle = "Limpeza auxiliar de registros de sessão",
-                            checked = cleaner,
-                            onCheckedChange = { cleaner = it }
+                            subtitle = if ("Limpador de Logcat" in pendingFeatureNames) "Limpando buffers…" else "Limpa os buffers do Logcat ao ativar",
+                            checked = "Limpador de Logcat" in activeFeatureNames,
+                            pending = "Limpador de Logcat" in pendingFeatureNames,
+                            onCheckedChange = { setFeatureEnabled("Limpador de Logcat", it) }
                         )
 
                         LateralSwitchRow(
