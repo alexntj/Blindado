@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import android.view.View
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -102,7 +103,7 @@ class MainActivity : ComponentActivity() {
     private var overlay: ComposeView? = null
     private var game = "Free Fire"
     private var targetPkg = "com.dts.freefireth"
-    private var invis by mutableStateOf(false)
+    private val invis = MutableStateFlow(false)
 
     private var shizukuGrantedState by mutableStateOf(false)
     private var shizukuBinderReady by mutableStateOf(false)
@@ -111,8 +112,8 @@ class MainActivity : ComponentActivity() {
     private var startupPromptedOnce = false
     private var shizukuRequestInFlight = false
     private var commandError by mutableStateOf("")
-    private var activeFeatureNames by mutableStateOf(emptySet<String>())
-    private var pendingFeatureNames by mutableStateOf(emptySet<String>())
+    private val activeFeatureNames = MutableStateFlow<Set<String>>(emptySet())
+    private val pendingFeatureNames = MutableStateFlow<Set<String>>(emptySet())
 
     private val shizukuPermissionRequestCode = 1042
 
@@ -374,7 +375,7 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var valid by remember { mutableStateOf(false) }
         var chosen by remember { mutableStateOf(false) }
-        var message by remember { mutableStateOf("GhostPanel • painel de configuração") }
+        var message by remember { mutableStateOf("") }
         val scope = rememberCoroutineScope()
         val screen = when {
             !valid -> 0
@@ -543,8 +544,24 @@ class MainActivity : ComponentActivity() {
                                             }
                                             Text(if (busy) "VALIDANDO" else "CONTINUAR", fontWeight = FontWeight.ExtraBold, letterSpacing = 0.5.sp)
                                         }
-                                        Spacer(Modifier.height(14.dp))
-                                        Text("GhostPanel  •  Acesso por licença", color = TextDim, fontSize = 10.sp)
+                                        if (message.isNotBlank()) {
+                                            Spacer(Modifier.height(13.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.Center,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (busy) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(12.dp),
+                                                        color = EmeraldAccent,
+                                                        strokeWidth = 1.5.dp
+                                                    )
+                                                    Spacer(Modifier.width(7.dp))
+                                                }
+                                                Text(message, color = if (message.startsWith("Erro") || message.contains("inválida", true)) Color(0xFFFFA8A8) else TextDim, fontSize = 10.sp)
+                                            }
+                                        }
                                     }
                                 }
 
@@ -642,16 +659,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(EmeraldAccent.copy(alpha = 0.8f)))
-                        Spacer(Modifier.width(7.dp))
-                        Text(message, color = TextDim, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                 }
             }
         }
@@ -686,17 +693,20 @@ class MainActivity : ComponentActivity() {
 
     private fun panelContent(cv: ComposeView) {
         cv.setContent {
+            val activeFeatures = activeFeatureNames.collectAsState().value
+            val pendingFeatures = pendingFeatureNames.collectAsState().value
+            val isInvisible = invis.collectAsState().value
             CompactFloatingPanel(
                 gameLabel = game,
                 shizukuActive = shizukuGrantedState,
                 onMin = { minimize() },
                 onClose = { closePanel() },
-                activeFeatures = activeFeatureNames,
-                pendingFeatures = pendingFeatureNames,
+                activeFeatures = activeFeatures,
+                pendingFeatures = pendingFeatures,
                 onFeatureToggle = { title, enabled -> setFeatureEnabled(title, enabled) },
                 serviceError = commandError,
-                invisible = invis,
-                onInvisible = { invis = it },
+                invisible = isInvisible,
+                onInvisible = { invis.value = it },
                 onDrag = { dx, dy -> moveOverlay(dx, dy) }
             )
         }
@@ -755,7 +765,7 @@ class MainActivity : ComponentActivity() {
         val cv = overlay ?: return
         cv.setContent {
             MiniBubble(
-                invisible = invis,
+                invisible = invis.value,
                 onTap = { openOverlay() },
                 onDrag = { dx, dy -> moveOverlay(dx, dy) }
             )
@@ -772,10 +782,10 @@ class MainActivity : ComponentActivity() {
 
     private fun setLogcatCleanerEnabled(enabled: Boolean) {
         val action = "Limpador de Logcat"
-        if (action in pendingFeatureNames) return
-        if (enabled && action in activeFeatureNames) return
+        if (action in pendingFeatureNames.value) return
+        if (enabled && action in activeFeatureNames.value) return
         if (!enabled) {
-            activeFeatureNames = activeFeatureNames - action
+            activeFeatureNames.value = activeFeatureNames.value - action
             Toast.makeText(this, "Limpador de Logcat desativado", Toast.LENGTH_SHORT).show()
             return
         }
@@ -784,16 +794,16 @@ class MainActivity : ComponentActivity() {
             requestShizukuPermissionIfAvailable()
             return
         }
-        pendingFeatureNames = pendingFeatureNames + action
-        activeFeatureNames = activeFeatureNames + action
+        pendingFeatureNames.value = pendingFeatureNames.value + action
+        activeFeatureNames.value = activeFeatureNames.value + action
         commandError = ""
         executePrivileged("logcat -c && echo GHOSTPANEL_LOGCAT_OK") { result ->
-            pendingFeatureNames = pendingFeatureNames - action
+            pendingFeatureNames.value = pendingFeatureNames.value - action
             if (result?.contains("GHOSTPANEL_LOGCAT_OK") == true) {
                 commandError = ""
                 Toast.makeText(this, "Buffers do Logcat limpos com sucesso", Toast.LENGTH_SHORT).show()
             } else {
-                activeFeatureNames = activeFeatureNames - action
+                activeFeatureNames.value = activeFeatureNames.value - action
                 commandError = result?.trim()?.takeIf { it.isNotEmpty() } ?: "Shizuku não confirmou a limpeza do Logcat"
                 Toast.makeText(this, "Falha ao limpar o Logcat: $commandError", Toast.LENGTH_LONG).show()
             }
@@ -805,22 +815,22 @@ class MainActivity : ComponentActivity() {
             setLogcatCleanerEnabled(enabled)
             return
         }
-        if (action in pendingFeatureNames) return
-        if (enabled && action in activeFeatureNames) return
+        if (action in pendingFeatureNames.value) return
+        if (enabled && action in activeFeatureNames.value) return
         if (!enabled) {
             if (!shizukuBinderReady || !shizukuGrantedState) {
                 Toast.makeText(this, "Conecte e autorize o Shizuku para remover o arquivo", Toast.LENGTH_LONG).show()
                 requestShizukuPermissionIfAvailable()
                 return
             }
-            pendingFeatureNames = pendingFeatureNames + action
+            pendingFeatureNames.value = pendingFeatureNames.value + action
             commandError = ""
             val targetFile = File(resolveTargetDir(), featureFileName(action))
             val path = shellQuote(targetFile.absolutePath)
             executePrivileged("rm -f $path && test ! -e $path && echo GHOSTPANEL_DELETE_OK") { result ->
-                pendingFeatureNames = pendingFeatureNames - action
+                pendingFeatureNames.value = pendingFeatureNames.value - action
                 if (result?.contains("GHOSTPANEL_DELETE_OK") == true) {
-                    activeFeatureNames = activeFeatureNames - action
+                    activeFeatureNames.value = activeFeatureNames.value - action
                     commandError = ""
                     clearTemporaryDirectory(File(Environment.getExternalStorageDirectory(), ".teste"))
                     Toast.makeText(this, "$action desativado • JSON removido", Toast.LENGTH_SHORT).show()
@@ -843,8 +853,8 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        pendingFeatureNames = pendingFeatureNames + action
-        activeFeatureNames = activeFeatureNames + action
+        pendingFeatureNames.value = pendingFeatureNames.value + action
+        activeFeatureNames.value = activeFeatureNames.value + action
         commandError = ""
         val name = featureFileName(action)
         val injectedFile = File(resolveTargetDir(), name)
@@ -853,8 +863,8 @@ class MainActivity : ComponentActivity() {
 
         clearTemporaryDirectory(stagingDir)
         if (!stagingDir.mkdirs() && !stagingDir.isDirectory) {
-            pendingFeatureNames = pendingFeatureNames - action
-            activeFeatureNames = activeFeatureNames - action
+            pendingFeatureNames.value = pendingFeatureNames.value - action
+            activeFeatureNames.value = activeFeatureNames.value - action
             commandError = "Falha ao criar a pasta temporária .teste"
             Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
             return
@@ -920,8 +930,8 @@ class MainActivity : ComponentActivity() {
             stagingFile.writeText(jsonContent, Charsets.UTF_8)
         } catch (error: Exception) {
             clearTemporaryDirectory(stagingDir)
-            pendingFeatureNames = pendingFeatureNames - action
-            activeFeatureNames = activeFeatureNames - action
+            pendingFeatureNames.value = pendingFeatureNames.value - action
+            activeFeatureNames.value = activeFeatureNames.value - action
             commandError = "Falha ao preparar JSON: ${error.message ?: "erro de arquivo"}"
             Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
             return
@@ -930,8 +940,8 @@ class MainActivity : ComponentActivity() {
         val destinationParent = injectedFile.parentFile?.absolutePath
         if (destinationParent == null) {
             clearTemporaryDirectory(stagingDir)
-            pendingFeatureNames = pendingFeatureNames - action
-            activeFeatureNames = activeFeatureNames - action
+            pendingFeatureNames.value = pendingFeatureNames.value - action
+            activeFeatureNames.value = activeFeatureNames.value - action
             commandError = "Destino inválido para o arquivo"
             Toast.makeText(this, commandError, Toast.LENGTH_LONG).show()
             return
@@ -939,12 +949,12 @@ class MainActivity : ComponentActivity() {
         val command = "mkdir -p ${shellQuote(destinationParent)} && cp -f ${shellQuote(stagingFile.absolutePath)} ${shellQuote(injectedFile.absolutePath)} && test -s ${shellQuote(injectedFile.absolutePath)} && echo GHOSTPANEL_COPY_OK"
         executePrivileged(command) { result ->
             clearTemporaryDirectory(stagingDir)
-            pendingFeatureNames = pendingFeatureNames - action
+            pendingFeatureNames.value = pendingFeatureNames.value - action
             if (result?.contains("GHOSTPANEL_COPY_OK") == true) {
                 commandError = ""
                 Toast.makeText(this, "$action ativado • arquivo copiado", Toast.LENGTH_SHORT).show()
             } else {
-                activeFeatureNames = activeFeatureNames - action
+                activeFeatureNames.value = activeFeatureNames.value - action
                 commandError = result?.trim()?.takeIf { it.isNotEmpty() } ?: "Shizuku não confirmou a cópia"
                 Toast.makeText(this, "Cópia Shizuku falhou: $commandError", Toast.LENGTH_LONG).show()
                 Log.e("GhostPanel", "Falha na cópia para $action: $commandError")
