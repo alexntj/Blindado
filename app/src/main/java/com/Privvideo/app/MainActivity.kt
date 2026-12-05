@@ -658,7 +658,8 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         tvMaxHologramStatus.text = "Falha ao copiar. Confira a autorização Shizuku."
                         tvMaxHologramStatus.setTextColor(ContextCompat.getColor(this, R.color.state_error))
-                        appendHologramLog("Falha no modo $label: ${'$'}{result?.takeLast(200) ?: "sem resposta"}")
+                        val failureDetails = result?.takeLast(200) ?: "sem resposta"
+                        appendHologramLog("Falha no modo $label: $failureDetails")
                     }
                 }
             } catch (e: Exception) {
