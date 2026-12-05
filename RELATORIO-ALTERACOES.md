@@ -39,12 +39,10 @@ A remoção foi feita sem alterar as telas de login, autorização da Key, conex
 
 ## 3. Menu lateral
 
-Os botões de três traços foram fixados como primeiro elemento dos cabeçalhos de `Passador de replay`, transferência, `Texturas` e `Bypass SS`, ficando visualmente no lado esquerdo. A aba lateral continua abrindo pelo lado esquerdo, pois o `screenMode` usa `layout_gravity="start"` e animação horizontal a partir de `translationX` negativo.
 
 Foi adicionada seleção visual exclusiva:
 
 - `PASSADOR DE REPLAY` fica com `btn_primary` e fundo vermelho quando ativo.
-- `TEXTURAS` fica com `btn_primary` e fundo vermelho quando ativo.
 - `BYPASS SS` fica com `btn_primary` e fundo vermelho quando ativo.
 - Os demais itens retornam para `btn_outline` imediatamente.
 
@@ -66,7 +64,6 @@ Caso não exista um aplicativo capaz de abrir o link, o usuário recebe uma mens
 
 Os botões de três traços foram posicionados no lado esquerdo dos cabeçalhos. A aba lateral permanece ancorada à esquerda. Uma camada transparente (`menuBackdrop`) cobre a área externa enquanto a aba está aberta; tocar nessa área fecha o menu com a mesma animação de saída.
 
-O item ativo do menu recebe fundo vermelho e texto preto. Os itens inativos retornam ao fundo escuro de contorno e texto vermelho. Isso evita que o texto de `TEXTURAS` desapareça ao trocar para outra seção.
 
 ## 7. Validações técnicas
 

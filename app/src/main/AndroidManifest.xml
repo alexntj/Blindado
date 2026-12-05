@@ -5,18 +5,17 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
 
     <queries>
         <package android:name="com.dts.freefireth" />
-        <package android:name="com.dts.freefiremax" />
     </queries>
 
-    <application
-        android:allowBackup="true"
+    <application android:name=".IntegrityApplication" android:debuggable="false"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="Cap cut"
+        android:label="GTA SA HOLOGRAMA V2"
         android:theme="@style/Theme.Passador">
 
         <activity

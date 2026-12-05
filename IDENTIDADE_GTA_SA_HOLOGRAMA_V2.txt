@@ -1,0 +1,4 @@
+Nome exibido: GTA SA HOLOGRAMA V2
+Application ID (package instalado): com.byghost.app
+Ícone: imagem GTA San Andreas enviada pelo usuário.
+Namespace e pacotes internos de código mantidos para preservar referências existentes.

@@ -12,3 +12,6 @@
 # Não imprimir avisos sobre APIs opcionais durante o shrink.
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
+
+# JNI entry points must retain their names for native method resolution.
+-keep class com.Privvideo.app.NativeConfig { *; }

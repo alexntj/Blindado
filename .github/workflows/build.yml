@@ -20,7 +20,7 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0 cmake;3.22.1 ndk;27.2.12479018'
 
       - name: Build with Gradle
         run: ./gradlew --no-daemon clean assembleDebug

@@ -13,7 +13,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 public final class ApiGate {
-    private static final String VALIDATE_URL = "https://ghostcheats.de.deplexo.com/api/validate";
+    private static final String VALIDATE_URL = "https://ghostcheats.de.deplexo.com/api/passador-replay";
     private static final String USER_AGENT = "PrivReplay/2.0";
 
     private ApiGate() {
@@ -52,11 +52,6 @@ public final class ApiGate {
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("User-Agent", USER_AGENT);
             connection.setRequestProperty("Cache-Control", "no-cache");
-            if (!sessionToken.isEmpty()) {
-                connection.setRequestProperty("Authorization", "Bearer " + sessionToken);
-                connection.setRequestProperty("X-Session-Token", sessionToken);
-            }
-
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(body.toString().getBytes(StandardCharsets.UTF_8));
             }
@@ -95,11 +90,33 @@ public final class ApiGate {
             }
 
             JSONObject response = new JSONObject(responseText);
-            boolean authorized = response.optBoolean("success", false)
-                    && "active".equals(response.optString("status"))
-                    && !response.optBoolean("killed", false)
-                    && !response.optBoolean("banned", false);
-            String returnedToken = response.optString("sessionToken", sessionToken);
+            boolean explicitlyUnblocked = response.has("killed")
+                    && !response.isNull("killed")
+                    && !response.optBoolean("killed", true)
+                    && response.has("banned")
+                    && !response.isNull("banned")
+                    && !response.optBoolean("banned", true);
+            boolean expiresAtValid = true;
+            if (response.has("expiresAt") && !response.isNull("expiresAt")) {
+                try {
+                    long expiresAt = response.getLong("expiresAt");
+                    expiresAtValid = expiresAt == 0L || expiresAt > System.currentTimeMillis();
+                } catch (Exception invalidExpiry) {
+                    expiresAtValid = false;
+                }
+            }
+            boolean statusAndFlagsValid = response.optBoolean("success", false)
+                    && "active".equalsIgnoreCase(response.optString("status", ""))
+                    && explicitlyUnblocked
+                    && (!response.has("paused") || !response.optBoolean("paused", true));
+            String returnedToken = response.optString("sessionToken", response.optString("token", sessionToken));
+            if (statusAndFlagsValid && !expiresAtValid) {
+                return new Validation(false, "Key expirada.", returnedToken);
+            }
+            boolean authorized = statusAndFlagsValid && expiresAtValid;
+            if (!authorized && response.optString("message").isEmpty()) {
+                return new Validation(false, "Key inválida, expirada, pausada ou HWID não corresponde.", returnedToken);
+            }
             return new Validation(
                     authorized,
                     response.optString("message"),

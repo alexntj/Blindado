@@ -1,23 +1,7 @@
-# Passador Replay
+# Cap Cut — Painel de Holograma
 
-Projeto Android para transferir replays entre as instalações Normal e MAX do Free Fire.
+Projeto Android com login validado pela API REST gtagerador.lovable.app, autorização Shizuku e controles ATIVAR/DESATIVAR para os arquivos de modo incluídos no APK.
 
-## Build local
+A permissão POST_NOTIFICATIONS foi removida. Permanecem Shizuku e acesso a todos os arquivos.
 
-```bash
-./gradlew clean assembleDebug
-```
-
-O APK será gerado em:
-
-```text
-app/build/outputs/apk/debug/app-debug.apk
-```
-
-## Build no GitHub
-
-O workflow em `.github/workflows/build.yml` instala o JDK 17, a plataforma Android 34 e o Build Tools 34.0.0. Execute manualmente em **Actions > Build APK > Run workflow** ou faça push na branch `main`.
-
-## Permissões
-
-O aplicativo solicita notificações no Android 13+ e acesso amplo a arquivos quando necessário. O pareamento de depuração sem fio deve ser feito manualmente pelo usuário nas configurações do Android.
+Build: `./gradlew clean assembleDebug` (JDK 17 / Android SDK 34).
